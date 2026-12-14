@@ -65,7 +65,7 @@ For development, install in editable mode and run the suite:
 
 ```console
 python -m pip install -e .
-python -m unittest discover -s tests -t .   # 98 tests, standard library only
+python -m unittest discover -s tests -t .   # 101 tests, standard library only
 ```
 
 Requires Python 3.9 or newer. There are no third-party runtime dependencies.

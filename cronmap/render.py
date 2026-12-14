@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -38,12 +39,14 @@ def terminal_width(default: int = 100) -> int:
     return shutil.get_terminal_size((default, 24)).columns
 
 
-def _clip(text: str, width: int) -> str:
+def _clip(text: str, width: int, keep_tail: bool = True) -> str:
     if width <= 1 or len(text) <= width:
         return text
     if width <= 3:
         return text[:width]
-    return "..." + text[-(width - 3) :]
+    if keep_tail:
+        return "..." + text[-(width - 3) :]
+    return text[: width - 3] + "..."
 
 
 def render_table(
@@ -51,6 +54,7 @@ def render_table(
     rows: Sequence[Sequence[str]],
     max_width: Optional[int] = None,
     align_right: Sequence[int] = (),
+    head_clip: Sequence[int] = (),
 ) -> str:
     if not rows:
         return "  (none)\n"
@@ -70,7 +74,7 @@ def render_table(
     def line(cells: Sequence[str]) -> str:
         padded = []
         for index, cell in enumerate(cells):
-            text = _clip(cell, widths[index])
+            text = _clip(cell, widths[index], keep_tail=index not in head_clip)
             if index in align_right:
                 padded.append(text.rjust(widths[index]))
             else:
@@ -149,7 +153,8 @@ def scan_report(
         row.append(_short_source(job.source, scan.abs_root))
         rows.append(row)
 
-    lines.append(render_table(headers, rows, terminal_width(), align_right=(3,)).rstrip("\n"))
+    width = terminal_width() if sys.stdout.isatty() else None
+    lines.append(render_table(headers, rows, width, align_right=(3,), head_clip=(0,)).rstrip("\n"))
     lines.append("")
 
     top = counts.most_common(busiest) if counts else []

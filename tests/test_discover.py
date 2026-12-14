@@ -106,6 +106,12 @@ class TimerTests(unittest.TestCase):
         jobs, _notes = parse_timer(text, "/x/cleanup.timer")
         self.assertIn("Persistent", jobs[0].note)
 
+    def test_template_timer_is_not_modeled(self):
+        text = "[Timer]\nOnCalendar=daily\n"
+        jobs, _notes = parse_timer(text, "/etc/systemd/system/worker@.timer")
+        self.assertFalse(jobs[0].modeled)
+        self.assertIn("template", jobs[0].note)
+
     def test_invalid_calendar_keeps_the_job(self):
         text = "[Timer]\nOnCalendar=*-02~03\n"
         jobs, notes = parse_timer(text, "/x/odd.timer")
@@ -136,6 +142,30 @@ class DiscoverTests(unittest.TestCase):
             scan = discover(tmp)
             names = {job.name for job in scan.jobs}
             self.assertEqual(names, {"deploy:1", "root:1"})
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses directory permissions")
+    def test_unreadable_directory_is_reported_not_fatal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spool = root / "var/spool/cron/crontabs"
+            spool.mkdir(parents=True)
+            (spool / "deploy").write_text("0 1 * * * true\n")
+            spool.chmod(0o000)
+            try:
+                scan = discover(tmp)
+            finally:
+                spool.chmod(0o700)
+            self.assertTrue(any("could not list" in note for note in scan.notes))
+
+    def test_symlinked_timer_directory_is_not_double_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "usr/lib/systemd/system").mkdir(parents=True)
+            (root / "usr/lib/systemd/system/x.timer").write_text("[Timer]\nOnCalendar=daily\n")
+            (root / "lib").symlink_to(Path("usr/lib"))
+            scan = discover(tmp)
+            matched = [job for job in scan.jobs if job.name == "x.service"]
+            self.assertEqual(len(matched), 1)
 
     def test_periodic_scripts_are_noted(self):
         with tempfile.TemporaryDirectory() as tmp:

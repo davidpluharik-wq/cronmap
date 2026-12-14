@@ -242,6 +242,7 @@ def parse_timer(text: str, source: str) -> Tuple[List[Job], List[str]]:
     if stem.endswith(".timer"):
         stem = stem[: -len(".timer")]
     name = unit_name or "{}.service".format(stem)
+    template = stem.endswith("@") or "@." in Path(source).name
 
     note_parts: List[str] = []
     if persistent:
@@ -255,6 +256,9 @@ def parse_timer(text: str, source: str) -> Tuple[List[Job], List[str]]:
     if dropins is not None and any(dropins.glob("*.conf")):
         note_parts.append("drop-in .conf files may override OnCalendar; not merged")
         notes.append("{}: drop-ins under {} are not merged".format(source, dropins))
+
+    if template:
+        note_parts.append("template unit; only instances run, none are enumerated")
 
     schedules = []
     for expression in calendars:
@@ -274,6 +278,9 @@ def parse_timer(text: str, source: str) -> Tuple[List[Job], List[str]]:
         elif not calendars:
             note_parts.append("no OnCalendar= found")
 
+    if template:
+        schedules = []
+
     job = Job(
         name=name,
         source=source,
@@ -292,11 +299,19 @@ def _dropin_dir(source: str) -> Optional[Path]:
     return candidate if candidate.is_dir() else None
 
 
-def _sorted_files(directory: Path) -> List[Path]:
+def _sorted_files(directory: Path, notes: Optional[List[str]] = None) -> List[Path]:
     if not directory.is_dir():
         return []
+    try:
+        entries = sorted(directory.iterdir(), key=lambda item: item.name)
+    except OSError as error:
+        if notes is not None:
+            notes.append(
+                "{}: could not list directory ({})".format(directory, error.strerror or error)
+            )
+        return []
     files = []
-    for entry in sorted(directory.iterdir(), key=lambda item: item.name):
+    for entry in entries:
         try:
             mode = entry.stat().st_mode
         except OSError:
@@ -313,28 +328,45 @@ def discover(root: str = "/") -> ScanResult:
     display_root = os.path.normpath(root)
     jobs: List[Job] = []
     notes: List[str] = []
+    seen_files = set()
+
+    def first_time(path: Path) -> bool:
+        """Skip a file reachable twice through symlinked directories."""
+
+        try:
+            real = os.path.realpath(path)
+        except OSError:
+            real = str(path)
+        if real in seen_files:
+            return False
+        seen_files.add(real)
+        return True
 
     table = _inside(root_path, CRON_TABLE)
     if table.is_file():
         jobs.extend(_cron_file(table, True, notes))
 
-    for entry in _sorted_files(_inside(root_path, CRON_D)):
+    for entry in _sorted_files(_inside(root_path, CRON_D), notes):
         if entry.name.startswith(".") or not entry.is_file():
+            continue
+        if not first_time(entry):
             continue
         jobs.extend(_cron_file(entry, True, notes))
 
     for spool in (CRON_SPOOL_DEBIAN, CRON_SPOOL_REDHAT):
-        for entry in _sorted_files(_inside(root_path, spool)):
+        for entry in _sorted_files(_inside(root_path, spool), notes):
             if entry.is_dir() or entry.name.startswith("."):
                 continue
             if fnmatch.fnmatch(entry.name, "*.tmp"):
                 notes.append("{}: skipped temporary file".format(entry))
                 continue
+            if not first_time(entry):
+                continue
             jobs.extend(_cron_file(entry, False, notes))
 
     for periodic in PERIODIC_DIRS:
         directory = _inside(root_path, periodic)
-        scripts = _sorted_files(directory)
+        scripts = _sorted_files(directory, notes)
         if scripts:
             notes.append(
                 "{}: {} run-parts script(s) present; their schedule lives in a crontab "
@@ -342,8 +374,10 @@ def discover(root: str = "/") -> ScanResult:
             )
 
     for timer_dir in TIMER_DIRS:
-        for entry in _sorted_files(_inside(root_path, timer_dir)):
+        for entry in _sorted_files(_inside(root_path, timer_dir), notes):
             if not entry.name.endswith(".timer") or not entry.is_file():
+                continue
+            if not first_time(entry):
                 continue
             try:
                 text = _read(entry)
