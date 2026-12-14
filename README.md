@@ -191,6 +191,9 @@ model: a wall time DST skipped does not run; a wall time that occurs twice runs 
 Europe/Prague skips 02:00–03:00 on 2026-03-29 and repeats 02:00–03:00 on 2026-10-25.
 Those are not edge cases for a scheduler; they are two nights a year.
 
+On the night the clocks move forward, `backup:4` and `sync.service` are both scheduled
+for 02:30 — and neither runs, because 02:30 never happens:
+
 ```console
 $ cronmap scan --root examples/demo-root --timezone Europe/Prague --start 2026-03-29 \
     | sed -n '/DST AT RISK/,+5p'
@@ -200,6 +203,22 @@ DST AT RISK
   2026-03-29 02:17 -> 02:17                skipped  crontab:3
   2026-03-29 02:30 -> 02:30                skipped  backup:4
   2026-03-29 02:30 -> 02:30                skipped  sync.service
+```
+
+On the night they move back, the same two entries meet 02:30 twice. The cron entry runs
+on both passes, so `backup:4` takes the incremental backup twice inside one hour. The
+timer runs once, which is what a daily 02:30 timer does on any other night — the extra
+pass is cron's, not systemd's:
+
+```console
+$ cronmap scan --root examples/demo-root --timezone Europe/Prague --start 2026-10-25 \
+    | sed -n '/DST AT RISK/,+5p'
+DST AT RISK
+  2026-10-25 02:00 -> 02:45          first pass x4  pulse.service
+  2026-10-25 02:00 -> 02:50          runs twice x6  deploy:2
+  2026-10-25 02:17 -> 02:17             runs twice  crontab:3
+  2026-10-25 02:30 -> 02:30             runs twice  backup:4
+  2026-10-25 02:30 -> 02:30             first pass  sync.service
 ```
 
 ## What it reads
@@ -249,6 +268,10 @@ Exit codes: `0` clean, `1` the selected `--fail-on` condition is present, `2` us
 parse error. JSON output has a stable top level: `tool`, `version`, `command`, `root`,
 `timezone`, `window`, `threshold`, `jobs`, `peak_minutes`, `collisions`, `dst`, `notes`.
 
+Each `dst` entry carries `dialect` (`cron` or `systemd`) and `behavior` (`runs twice`,
+`first pass only`, or `skipped`), so a report can tell a doubled backup apart from a
+timer that behaves normally.
+
 ## Limits
 
 - Minute granularity. Expressions that fire more than once per minute are rejected with
@@ -290,8 +313,13 @@ The dependency direction is one-way: `discover` and `analyze` never format text,
 python -m pip install -e .
 python -m unittest discover -s tests -t . -v
 ruff check . && ruff format --check .
+python scripts/check_readme.py           # every documented example must match real output
 python scripts/compare_systemd.py        # differential check against the host's systemd
 ```
+
+Both scripts are development aids, not part of CI: `check_readme.py` guards the README
+against drift, and `compare_systemd.py` needs the systemd you actually deploy, whose
+accepted grammar varies between releases.
 
 Tests are standard-library `unittest`; no fixtures require root, a network, or a running
 daemon. Timezone tests pin both EU transitions and verify the offset pairs.
