@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
+from cronmap import calendar as systemd
 from cronmap import cron
 from cronmap.analyze import (
     collect,
@@ -76,6 +77,93 @@ class OccurrenceTests(unittest.TestCase):
         job = make_job("5 3 * * 0")
         occurrences, _ = job_occurrences(job, self.window(day=14, days=1))
         self.assertEqual(occurrences, [])
+
+
+class DialectTests(unittest.TestCase):
+    """Repeated wall times: cron runs both passes, systemd runs the first."""
+
+    def setUp(self):
+        self.prague = load_zone("Europe/Prague")
+        self.window = make_window(1, self.prague, start=datetime(2026, 10, 25, tzinfo=self.prague))
+
+    def cron_job(self, expression):
+        return Job(
+            name="cron-job",
+            source="/etc/crontab",
+            line=1,
+            schedule_text=expression,
+            schedules=(cron.parse(expression),),
+        )
+
+    def timer_job(self, expression):
+        return Job(
+            name="timer.service",
+            source="/etc/systemd/system/x.timer",
+            line=None,
+            schedule_text=expression,
+            schedules=(systemd.parse(expression),),
+            kind="systemd",
+        )
+
+    def test_cron_runs_both_passes(self):
+        occurrences, anomalies = job_occurrences(self.cron_job("30 2 * * *"), self.window)
+        self.assertEqual(len(occurrences), 2)
+        self.assertEqual(anomalies[0].dialect, "cron")
+        self.assertIn("runs twice", anomalies[0].detail)
+
+    def test_systemd_runs_first_pass_only(self):
+        occurrences, anomalies = job_occurrences(self.timer_job("*-*-* 02:30:00"), self.window)
+        self.assertEqual(len(occurrences), 1)
+        self.assertEqual(occurrences[0].local.utcoffset().total_seconds(), 7200)
+        self.assertEqual(anomalies[0].dialect, "systemd")
+        self.assertIn("first pass only", anomalies[0].detail)
+
+    def test_systemd_next_runs_match_single_pass(self):
+        runs, notes = next_runs(
+            (systemd.parse("*-*-* 02:30:00"),),
+            self.prague,
+            datetime(2026, 10, 24, 20, 0, tzinfo=timezone.utc),
+            count=2,
+        )
+        self.assertEqual(runs[0][0].day, 25)
+        self.assertFalse(any(repeated for _local, repeated in runs))
+        self.assertIn(("2026-10-25 02:30:00", "repeated"), notes)
+
+    def test_cron_next_runs_flag_second_pass(self):
+        runs, _notes = next_runs(
+            (cron.parse("30 2 * * *"),),
+            self.prague,
+            datetime(2026, 10, 24, 20, 0, tzinfo=timezone.utc),
+            count=2,
+        )
+        self.assertFalse(runs[0][1])  # first pass of 02:30 CEST
+        self.assertTrue(runs[1][1])  # second pass of 02:30 CET
+        self.assertEqual(runs[0][0].hour, 2)
+        self.assertEqual(runs[1][0].hour, 2)
+        self.assertNotEqual(runs[0][0].utcoffset(), runs[1][0].utcoffset())
+
+
+class HorizonTests(unittest.TestCase):
+    def test_sparse_schedule_still_returns_requested_count(self):
+        prague = load_zone("Europe/Prague")
+        runs, _notes = next_runs(
+            (systemd.parse("yearly"),),
+            prague,
+            datetime(2026, 12, 14, tzinfo=timezone.utc),
+            count=6,
+        )
+        self.assertEqual(len(runs), 6)
+        self.assertEqual([local.year for local, _r in runs], [2027, 2028, 2029, 2030, 2031, 2032])
+
+    def test_leap_day_schedule_finds_every_leap_year(self):
+        prague = load_zone("Europe/Prague")
+        runs, _notes = next_runs(
+            (cron.parse("0 0 29 2 *"),),
+            prague,
+            datetime(2026, 12, 14, tzinfo=timezone.utc),
+            count=3,
+        )
+        self.assertEqual([local.year for local, _r in runs], [2028, 2032, 2036])
 
 
 class CollisionTests(unittest.TestCase):

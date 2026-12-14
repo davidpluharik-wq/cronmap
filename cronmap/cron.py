@@ -60,6 +60,7 @@ class CronExpr:
     dow_restricted: bool
     tz: Optional[str] = None
     canonical: str = ""
+    dialect: str = "cron"
 
     def day_matches(self, day: date) -> bool:
         """Cron's day rule: both restricted means OR, otherwise the other field decides."""

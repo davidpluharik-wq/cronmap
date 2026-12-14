@@ -195,16 +195,22 @@ def _parse_instant(text: Optional[str]) -> Optional[datetime]:
 
 
 def _dst_payload(anomalies: Sequence[Anomaly]) -> List[dict]:
-    grouped: Dict[Tuple[str, str], List[str]] = {}
+    grouped: Dict[Tuple[str, str, str], List[str]] = {}
     for anomaly in anomalies:
-        grouped.setdefault((anomaly.job.name, anomaly.kind), []).append(anomaly.wall)
+        grouped.setdefault((anomaly.job.name, anomaly.kind, anomaly.dialect), []).append(
+            anomaly.wall
+        )
     payload = []
-    for (name, kind), walls in sorted(grouped.items(), key=lambda item: item[1][0]):
+    for (name, kind, dialect), walls in sorted(grouped.items(), key=lambda item: item[1][0]):
         walls.sort()
         payload.append(
             {
                 "job": name,
                 "kind": kind,
+                "dialect": dialect,
+                "behavior": "skipped"
+                if kind == "skipped"
+                else ("first pass only" if dialect == "systemd" else "runs twice"),
                 "first_wall": walls[0],
                 "last_wall": walls[-1],
                 "count": len(walls),
@@ -503,7 +509,16 @@ def _run_explain(args: argparse.Namespace, palette: Palette) -> int:
         print(json.dumps(payload, indent=2))
     else:
         print(
-            explain_report(expression, normalized, description, zone_name, runs, notes, palette),
+            explain_report(
+                expression,
+                normalized,
+                description,
+                zone_name,
+                runs,
+                notes,
+                palette,
+                dialect=dialect,
+            ),
             end="",
         )
     return 0

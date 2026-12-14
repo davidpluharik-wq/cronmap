@@ -93,6 +93,14 @@ def _short_source(source: str, root: str) -> str:
     return source
 
 
+def _dst_word(kind: str, dialect: str) -> str:
+    """What actually happens at this wall time, per scheduler."""
+
+    if kind == "skipped":
+        return "skipped"
+    return "first pass" if dialect == "systemd" else "runs twice"
+
+
 def _stamp(value: datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M")
 
@@ -177,19 +185,22 @@ def scan_report(
 
     if anomalies:
         lines.append(palette.paint("DST AT RISK", "bold"))
-        grouped: Dict[Tuple[str, str], List[str]] = {}
+        grouped: Dict[Tuple[str, str, str], List[str]] = {}
         for anomaly in anomalies:
-            grouped.setdefault((anomaly.job.name, anomaly.kind), []).append(anomaly.wall)
-        for (name, kind), walls in sorted(grouped.items(), key=lambda item: item[1][0]):
+            grouped.setdefault((anomaly.job.name, anomaly.kind, anomaly.dialect), []).append(
+                anomaly.wall
+            )
+        for (name, kind, dialect), walls in sorted(grouped.items(), key=lambda item: item[1][0]):
             walls.sort()
             first, last = walls[0], walls[-1]
             if first[:10] == last[:10]:
                 where = "{} -> {}".format(first[:16], last[11:16])
             else:
                 where = "{} -> {}".format(first[:16], last[:16])
-            label = kind if len(walls) == 1 else "{} x{}".format(kind, len(walls))
+            word = _dst_word(kind, dialect)
+            label = word if len(walls) == 1 else "{} x{}".format(word, len(walls))
             style = "red" if kind == "skipped" else "yellow"
-            lines.append("  {:<32} {:>12}  {}".format(where, palette.paint(label, style), name))
+            lines.append("  {:<32} {:>15}  {}".format(where, palette.paint(label, style), name))
         lines.append("")
 
     if clusters:
@@ -323,6 +334,7 @@ def explain_report(
     runs: Sequence[Tuple[datetime, bool]],
     notes: Sequence[Tuple[str, str]],
     palette: Palette,
+    dialect: str = "cron",
 ) -> str:
     lines = [
         palette.paint("cronmap {}".format(__version__), "bold") + "  explain",
@@ -347,10 +359,20 @@ def explain_report(
         lines.append(palette.paint("DST", "bold"))
         for wall, kind in notes:
             style = "red" if kind == "skipped" else "yellow"
-            lines.append("  {}  {}".format(wall, palette.paint(kind, style)))
+            label = "first pass only" if dialect == "systemd" else "runs twice"
+            text = "skipped" if kind == "skipped" else label
+            lines.append("  {}  {}".format(wall, palette.paint(text, style)))
 
     lines.append("")
-    lines.append("model: skipped wall times do not run; repeated wall times run twice")
+    if dialect == "systemd":
+        lines.append(
+            "model: a wall time DST skipped does not run; of a wall time that occurs "
+            "twice, only the first pass runs (checked against systemd-analyze calendar)"
+        )
+    else:
+        lines.append(
+            "model: a wall time DST skipped does not run; a wall time that occurs twice runs twice"
+        )
     return "\n".join(lines) + "\n"
 
 

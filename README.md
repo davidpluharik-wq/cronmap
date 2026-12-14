@@ -36,9 +36,10 @@ container image, or a configuration repository before anything is deployed.
 - **Start-time collisions.** Consecutive minutes where at least N jobs begin, with the
   names involved. Catches the classic "three cron jobs at 03:00, one disk".
 - **DST damage.** The window is resolved through a real IANA timezone. A wall time that
-  does not exist is reported as skipped; a wall time that happens twice is reported as
-  repeated and counted twice. This is the difference between "my nightly job runs every
-  day" and "my nightly job has a hole every March".
+  does not exist is reported as skipped. A wall time that happens twice is reported the
+  way the owning scheduler handles it: cron runs both passes, a systemd timer runs the
+  first one. That is the difference between "my nightly job runs every day" and "my
+  nightly job has a hole every March".
 - **Entries that are not on a timeline.** `@reboot`, monotonic timers
   (`OnBootSec=`, `OnUnitActiveSec=`), unparseable lines and unsupported calendar forms
   are listed with the reason instead of being silently dropped.
@@ -62,19 +63,6 @@ pipx install "git+https://github.com/davidpluharik-wq/cronmap.git"
 ```
 
 For development, install in editable mode and run the suite:
-
-```console
-python -m pip install -e .
-python -m unittest discover -s tests -t .   # 101 tests, standard library only
-```
-
-Requires Python 3.9 or newer. There are no third-party runtime dependencies.
-
-## Quick start
-
-The repository ships a synthetic host root in `examples/demo-root/` — a crontab, three
-`cron.d` files, a user spool file and five timer units — so you can reproduce the
-example below.
 
 ```console
 $ cronmap --root examples/demo-root --timezone Europe/Prague --start 2026-12-14
@@ -121,22 +109,13 @@ NOT ON THE TIMELINE
   deploy:3  @reboot has no wall-clock schedule; it runs at daemon start
 ```
 
-`legacy:3` is declared with `CRON_TZ=UTC` and correctly shows 23:15 local. `index:3`
-only runs on Sundays, so its next run is outside a one-day window.
+Requires Python 3.9 or newer. There are no third-party runtime dependencies.
 
-## Commands
+## Quick start
 
-| Command | Purpose |
-| --- | --- |
-| `cronmap [scan]` | Job table, busiest minutes, collisions, DST notes (default) |
-| `cronmap timeline` | 24-hour grid, one cell per 5-minute bucket |
-| `cronmap collisions` | Only the collision clusters |
-| `cronmap explain "<expr>"` | Explain one cron or `OnCalendar` expression and its next runs |
-
-Common flags: `--root DIR`, `--timezone IANA/Name`, `--start ISO`, `--days N`,
-`--threshold N`, `--json`, `--no-color`, `--fail-on {collisions,dst,warnings}`.
-
-### Timeline
+The repository ships a synthetic host root in `examples/demo-root/` — a crontab, three
+`cron.d` files, a user spool file and five timer units — so you can reproduce the
+example below.
 
 ```console
 $ cronmap timeline --root examples/demo-root --timezone Europe/Prague --start 2026-12-14
@@ -171,10 +150,22 @@ cells: job starts per 5-minute bucket, '.' none, '#' 10 or more
 colored cells are at or above the collision threshold (3)
 ```
 
-### DST, concretely
+`legacy:3` is declared with `CRON_TZ=UTC` and correctly shows 23:15 local. `index:3`
+only runs on Sundays, so its next run is outside a one-day window.
 
-Europe/Prague skips 02:00–03:00 on 2026-03-29 and repeats 02:00–03:00 on 2026-10-25.
-Those are not edge cases for a scheduler; they are two nights a year.
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `cronmap [scan]` | Job table, busiest minutes, collisions, DST notes (default) |
+| `cronmap timeline` | 24-hour grid, one cell per 5-minute bucket |
+| `cronmap collisions` | Only the collision clusters |
+| `cronmap explain "<expr>"` | Explain one cron or `OnCalendar` expression and its next runs |
+
+Common flags: `--root DIR`, `--timezone IANA/Name`, `--start ISO`, `--days N`,
+`--threshold N`, `--json`, `--no-color`, `--fail-on {collisions,dst,warnings}`.
+
+### Timeline
 
 ```console
 $ cronmap explain '30 2 * * *' --timezone Europe/Prague --at 2026-03-28T21:00 --next 3
@@ -192,18 +183,23 @@ next 3 runs
 DST
   2026-03-29 02:30:00  skipped
 
-model: skipped wall times do not run; repeated wall times run twice
+model: a wall time DST skipped does not run; a wall time that occurs twice runs twice
 ```
+
+### DST, concretely
+
+Europe/Prague skips 02:00–03:00 on 2026-03-29 and repeats 02:00–03:00 on 2026-10-25.
+Those are not edge cases for a scheduler; they are two nights a year.
 
 ```console
 $ cronmap scan --root examples/demo-root --timezone Europe/Prague --start 2026-03-29 \
     | sed -n '/DST AT RISK/,+5p'
 DST AT RISK
-  2026-03-29 02:00 -> 02:45          skipped x4  pulse.service
-  2026-03-29 02:00 -> 02:50          skipped x6  deploy:2
-  2026-03-29 02:17 -> 02:17             skipped  crontab:3
-  2026-03-29 02:30 -> 02:30             skipped  backup:4
-  2026-03-29 02:30 -> 02:30             skipped  sync.service
+  2026-03-29 02:00 -> 02:45             skipped x4  pulse.service
+  2026-03-29 02:00 -> 02:50             skipped x6  deploy:2
+  2026-03-29 02:17 -> 02:17                skipped  crontab:3
+  2026-03-29 02:30 -> 02:30                skipped  backup:4
+  2026-03-29 02:30 -> 02:30                skipped  sync.service
 ```
 
 ## What it reads
@@ -221,15 +217,25 @@ is deliberate: guessing a time for them would be invention.
 
 ## DST model
 
-cronmap models occurrences as wall-clock instants:
+Spring forward and fall back are not edge cases for a scheduler; they are two nights a
+year. cronmap resolves each wall-clock match to real instants and then applies the rule
+of the scheduler that owns the entry, because the two disagree:
 
-- A wall time that does not exist (spring forward) **does not run**.
-- A wall time that exists twice (fall back) **runs twice**.
+| Entry | Wall time that does not exist | Wall time that occurs twice |
+| --- | --- | --- |
+| cron | does not run | runs twice |
+| systemd timer | does not run | first pass only |
 
-This is Vixie cron's observable behaviour, and it is why `30 2 * * *` loses a run on
-transition night. systemd's timer behaviour on the same nights can differ, and
-`Persistent=true` catch-up is not modeled. cronmap reports what the file says and labels
-the DST consequences; it does not claim to replicate every daemon's implementation.
+The systemd column is not an assumption. `systemd-analyze calendar` returns
+`02:30 CEST` on 2026-10-25 and then the next day — it never returns `02:30 CET` as well,
+while `hourly` jumps from `02:00 CEST` to `03:00 CET`. `scripts/compare_systemd.py`
+checks that behaviour directly: 29 expressions at three base times, both 2026 EU
+transitions, requiring identical elapse instants and identical accept/reject decisions.
+
+The cron column is the observable Vixie behaviour — each matching wall-clock minute
+fires — and is labelled as a model rather than a re-implementation. `Persistent=true`
+catch-up, `RandomizedDelaySec` and `AccuracySec` are reported on the entry, not
+simulated, so cronmap never claims a run it cannot place.
 
 ## JSON and CI
 
@@ -247,6 +253,10 @@ parse error. JSON output has a stable top level: `tool`, `version`, `command`, `
 
 - Minute granularity. Expressions that fire more than once per minute are rejected with
   an error rather than approximated.
+- The accepted systemd grammar is systemd's, not a superset: weekday ranges must ascend
+  (`Sat..Sun`, not `Fri..Mon`) and a repetition needs a start value (`0/6`, not `*/6`).
+  systemd refuses those forms, so a timer written that way never loads and cronmap
+  refuses them too instead of reporting runs that cannot happen.
 - systemd calendar support covers `*`, lists, `..` ranges and `/` repetitions, weekday
   names, and the documented keywords. `~` (last day of month) and fractional seconds are
   rejected explicitly.
@@ -280,6 +290,7 @@ The dependency direction is one-way: `discover` and `analyze` never format text,
 python -m pip install -e .
 python -m unittest discover -s tests -t . -v
 ruff check . && ruff format --check .
+python scripts/compare_systemd.py        # differential check against the host's systemd
 ```
 
 Tests are standard-library `unittest`; no fixtures require root, a network, or a running

@@ -90,6 +90,21 @@ def _day_matches(schedule: object, day: date) -> bool:
     return bool(schedule.day_matches(day))
 
 
+def _dialect(schedule: object) -> str:
+    return getattr(schedule, "dialect", "cron")
+
+
+def dialect_repeats(schedule: object) -> bool:
+    """Whether a repeated wall time fires twice under this dialect.
+
+    Vixie cron runs every wall-clock match, so a repeated hour runs twice.
+    ``systemd-analyze calendar`` returns only the first pass of a repeated
+    hour, so a timer fires once. Both were checked against the real tools.
+    """
+
+    return _dialect(schedule) != "systemd"
+
+
 def _dates(start: datetime, end: datetime, zone: "ZoneInfo") -> List[date]:
     first = start.astimezone(zone).date() - timedelta(days=1)
     last = end.astimezone(zone).date() + timedelta(days=1)
@@ -112,6 +127,8 @@ def job_occurrences(job: Job, window: Window) -> Tuple[List[Occurrence], List[An
     for schedule in job.schedules:
         zone = schedule_zone(schedule, window.zone)
         times = _times_for(schedule)
+        twice = dialect_repeats(schedule)
+        dialect = _dialect(schedule)
         for day in _dates(window.start, window.end, zone):
             if not _day_matches(schedule, day):
                 continue
@@ -119,6 +136,7 @@ def job_occurrences(job: Job, window: Window) -> Tuple[List[Occurrence], List[An
                 naive = datetime.combine(day, time(hour, minute, second))
                 instants, status = classify_wall(naive, zone)
                 wall_text = naive.isoformat(sep=" ")
+                source_zone = getattr(zone, "key", zone)
 
                 if status == "gap":
                     key = (wall_text, status)
@@ -129,25 +147,33 @@ def job_occurrences(job: Job, window: Window) -> Tuple[List[Occurrence], List[An
                                 job=job,
                                 wall=wall_text,
                                 kind="skipped",
-                                detail="{} does not exist in {}".format(
-                                    wall_text, getattr(zone, "key", zone)
-                                ),
+                                detail="{} does not exist in {}".format(wall_text, source_zone),
+                                dialect=dialect,
                             )
                         )
                     continue
 
-                if status == "ambiguous" and (wall_text, "repeated") not in seen_anomaly:
-                    seen_anomaly.add((wall_text, "repeated"))
-                    anomalies.append(
-                        Anomaly(
-                            job=job,
-                            wall=wall_text,
-                            kind="repeated",
-                            detail="{} occurs twice in {}; modeled as two runs".format(
-                                wall_text, getattr(zone, "key", zone)
-                            ),
+                if status == "ambiguous":
+                    if twice:
+                        instants = instants[:2]
+                        detail = "{} occurs twice in {}; runs twice".format(wall_text, source_zone)
+                    else:
+                        instants = instants[:1]
+                        detail = "{} occurs twice in {}; {} runs the first pass only".format(
+                            wall_text, source_zone, dialect
                         )
-                    )
+                    key = (wall_text, "repeated", dialect)
+                    if key not in seen_anomaly:
+                        seen_anomaly.add(key)
+                        anomalies.append(
+                            Anomaly(
+                                job=job,
+                                wall=wall_text,
+                                kind="repeated",
+                                detail=detail,
+                                dialect=dialect,
+                            )
+                        )
 
                 for index, instant in enumerate(instants):
                     instant_utc = instant.astimezone(timezone.utc)
@@ -165,7 +191,7 @@ def job_occurrences(job: Job, window: Window) -> Tuple[List[Occurrence], List[An
                             job=job,
                             utc=instant_utc,
                             local=instant_utc.astimezone(window.zone),
-                            repeated=(status == "ambiguous" and index == 1),
+                            repeated=(status == "ambiguous" and index == 1 and twice),
                         )
                     )
 
@@ -265,12 +291,12 @@ def next_runs(
     zone: "ZoneInfo",
     after: datetime,
     count: int = 5,
-    horizon_days: int = 366 * 4,
+    horizon_days: int = 366 * 40,
 ) -> Tuple[List[Tuple[datetime, bool]], List[Tuple[str, str]]]:
     """Upcoming runs for an expression, plus DST notes for the searched range.
 
     Returns ``(runs, notes)``. ``runs`` holds local datetimes with a flag for
-    the second pass of a repeated wall time. ``notes`` holds
+    the second pass of a repeated wall time (cron only). ``notes`` holds
     ``(wall_time_text, "skipped" | "repeated")`` entries seen while searching.
     """
 
@@ -287,6 +313,7 @@ def next_runs(
         day = start_day + timedelta(days=offset)
         for schedule in schedules:
             search_zone = schedule_zone(schedule, zone)
+            twice = dialect_repeats(schedule)
             if not _day_matches(schedule, day):
                 continue
             for hour, minute, second in _times_for(schedule):
@@ -299,9 +326,12 @@ def next_runs(
                         noted.add(wall_text)
                         notes.append((wall_text, "skipped"))
                     continue
-                if status == "ambiguous" and wall_text not in noted:
-                    noted.add(wall_text)
-                    notes.append((wall_text, "repeated"))
+                if status == "ambiguous":
+                    if wall_text not in noted:
+                        noted.add(wall_text)
+                        notes.append((wall_text, "repeated"))
+                    if not twice:
+                        instants = instants[:1]
 
                 for index, instant in enumerate(instants):
                     instant_utc = instant.astimezone(timezone.utc)
@@ -310,7 +340,12 @@ def next_runs(
                     if instant_utc in seen:
                         continue
                     seen.add(instant_utc)
-                    runs.append((instant.astimezone(zone), status == "ambiguous" and index == 1))
+                    runs.append(
+                        (
+                            instant.astimezone(zone),
+                            status == "ambiguous" and index == 1 and twice,
+                        )
+                    )
         runs.sort(key=lambda item: item[0])
         if len(runs) >= count:
             break

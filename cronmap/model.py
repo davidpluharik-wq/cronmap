@@ -52,6 +52,7 @@ class Anomaly:
     wall: str
     kind: str
     detail: str
+    dialect: str = "cron"
 
 
 @dataclass(frozen=True)

@@ -46,9 +46,15 @@ class ExpressionTests(unittest.TestCase):
         self.assertTrue(parsed.matches(datetime(2026, 5, 8, 9, 0)))  # Friday
         self.assertFalse(parsed.matches(datetime(2026, 5, 9, 9, 0)))  # Saturday
 
-    def test_weekday_wraps(self):
-        parsed = systemd.parse("Fri..Mon 06:00")
-        self.assertEqual(parsed.weekdays, frozenset([4, 5, 6, 0]))
+    def test_ascending_weekday_range(self):
+        parsed = systemd.parse("Sat..Sun 01:00")
+        self.assertEqual(parsed.weekdays, frozenset([5, 6]))
+
+    def test_wrapping_weekday_range_rejected(self):
+        # systemd 262 rejects Fri..Mon; accepting it would model a timer that
+        # never loads.
+        with self.assertRaises(ScheduleError):
+            systemd.parse("Fri..Mon 22:00")
 
     def test_minute_step(self):
         parsed = systemd.parse("*:0/15")
@@ -102,6 +108,16 @@ class RejectionTests(unittest.TestCase):
     def test_bad_range(self):
         with self.assertRaises(ScheduleError):
             systemd.parse("*-*-* 10..02:00")
+
+    def test_repetition_on_wildcard_rejected(self):
+        # systemd requires a start value: 0/6 is valid, */6 is not.
+        with self.assertRaises(ScheduleError):
+            systemd.parse("*-*-* */6:00:00")
+        with self.assertRaises(ScheduleError):
+            systemd.parse("*:*/15")
+
+    def test_repetition_with_start_value_allowed(self):
+        self.assertEqual(systemd.parse("*-*-* 0/6:00:00").hours, frozenset([0, 6, 12, 18]))
 
     def test_unknown_token(self):
         with self.assertRaises(ScheduleError):

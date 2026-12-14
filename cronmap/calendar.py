@@ -58,6 +58,7 @@ class SystemdCalendar:
     years: Optional[FrozenSet[int]] = None
     weekdays: Optional[FrozenSet[int]] = None
     tz: Optional[str] = None
+    dialect: str = "systemd"
 
     def day_matches(self, day: date) -> bool:
         if self.years is not None and day.year not in self.years:
@@ -118,6 +119,12 @@ def _expand_component(text: str, low: int, high: int, label: str) -> FrozenSet[i
             step = int(step_text)
             if step <= 0:
                 raise ScheduleError("{}: repetition must be positive".format(label))
+            if not item.strip() or item.strip() == "*":
+                raise ScheduleError(
+                    "{}: repetition needs a start value; systemd rejects '*' with '/{}'".format(
+                        label, step
+                    )
+                )
 
         if item == "*":
             start, end = low, high
@@ -157,11 +164,12 @@ def _expand_weekdays(text: str) -> FrozenSet[int]:
             start_text, end_text = item.split("..", 1)
             start = _weekday(start_text)
             end = _weekday(end_text)
-            if start <= end:
-                values.update(range(start, end + 1))
-            else:  # systemd allows wrapping ranges such as Fri..Mon
-                values.update(range(start, 7))
-                values.update(range(0, end + 1))
+            if start > end:
+                raise ScheduleError(
+                    "weekday: range {!r} is inverted; systemd requires ascending "
+                    "weekday ranges".format(item)
+                )
+            values.update(range(start, end + 1))
         else:
             values.add(_weekday(item))
     return frozenset(values)
