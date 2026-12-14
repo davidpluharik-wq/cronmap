@@ -1,0 +1,3 @@
+# Old reporting job, pinned to UTC
+CRON_TZ=UTC
+15 22 * * *  root  /usr/local/bin/report --utc

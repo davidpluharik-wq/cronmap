@@ -1,0 +1,9 @@
+[Unit]
+Description=Mirror sync
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,4 @@
+# deploy user crontab
+*/10 * * * *  /usr/local/bin/healthcheck --quiet
+@reboot       /usr/local/bin/warm-cache
+0 4 1 * *     /usr/local/bin/monthly-report

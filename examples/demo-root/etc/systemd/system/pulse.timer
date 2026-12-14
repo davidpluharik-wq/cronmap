@@ -1,0 +1,5 @@
+[Unit]
+Description=Fifteen minute heartbeat
+
+[Timer]
+OnCalendar=*:0/15
