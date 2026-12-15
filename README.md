@@ -1,5 +1,7 @@
 # cronmap
 
+[![CI](https://github.com/davidpluharik-wq/cronmap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davidpluharik-wq/cronmap/actions/workflows/ci.yml)
+
 Audit every scheduled job on a Linux host or image: when it fires, which jobs start
 together, and where daylight saving time quietly skips or repeats a run.
 
